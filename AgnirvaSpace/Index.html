@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OrbitWatch — Satellite Path & Orbit Visualization</title>
+<link rel="preconnect" href="https://unpkg.com">
+<style>
+  :root{
+    --midnight:#0b1220;
+    --panel:#1a2233; /* space gray-ish */
+    --accent:#39e0ff; /* neon cyan */
+    --muted:#8892a6;
+    --ring:#2a2f3a;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+    background: radial-gradient(1200px 700px at 20% -10%,#13203c 0%,var(--midnight) 45%, #070b14 100%);
+    color:#e6f6ff;
+  }
+  header{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:18px 22px; border-bottom:1px solid #192035;
+    backdrop-filter: blur(3px);
+  }
+  .brand{font-weight:700; letter-spacing:.4px; font-size:20px}
+  .badge{font-size:12px; color:var(--muted)}
+  main{max-width:1100px; margin:22px auto; padding:0 16px; display:grid; gap:16px; grid-template-columns:1.4fr .9fr;}
+  .card{
+    background:linear-gradient(180deg,#172033, #121a2a);
+    border:1px solid #1c2740;
+    border-radius:16px; padding:16px; box-shadow: 0 8px 30px rgba(0,0,0,.35), inset 0 0 0 1px rgba(57,224,255,.05);
+  }
+  .card h2{margin:0 0 10px 0; font-size:16px; font-weight:700; color:#d8f6ff}
+  .sub{font-size:12px; color:var(--muted)}
+  #viewport{width:100%; height:520px; background:radial-gradient(600px 400px at 40% 30%, #0f1a2e, #0a111f);
+    border-radius:12px; display:block; border:1px solid #202a43}
+  .row{display:grid; grid-template-columns:1fr 1fr; gap:16px}
+  .metric{display:flex; align-items:center; justify-content:space-between; padding:10px 12px; border-radius:12px;
+    background:linear-gradient(180deg,#151e31,#101726); border:1px solid #1c2740}
+  .metric b{color:#eafcff}
+  .pill{
+    display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border-radius:999px;
+    background:#0f182a; border:1px solid #20304f; color:#cfefff; font-size:12px
+  }
+  .controls{display:flex; gap:8px; flex-wrap:wrap; margin-top:6px}
+  .controls input,.controls select{
+    background:#0f182a; color:#dff8ff; border:1px solid #20304f; border-radius:10px; padding:8px 10px; font-size:13px
+  }
+  .gauge{
+    height:12px; width:100%; background:#0e1526; border:1px solid #21304f; border-radius:999px; position:relative; overflow:hidden
+  }
+  .gauge > div{height:100%; width:0%; background:linear-gradient(90deg,#29d4ff,#7cf3ff); transition:width .5s}
+  .legend{display:flex; justify-content:space-between; font-size:11px; color:#b6c7de; margin-top:6px}
+  footer{max-width:1100px; margin:10px auto 40px; padding:0 16px; color:#8aa2bb; font-size:12px}
+  a{color:var(--accent); text-decoration:none}
+  .kpi{font-size:28px; font-weight:800; letter-spacing:.5px}
+  .small{font-size:12px; color:#aac4d6}
+  .notice{font-size:12px; color:#9ccbe0}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">🛰️ OrbitWatch <span class="badge">LEO / MEO / GEO</span></div>
+  <div class="controls">
+    <select id="satSelect" title="Choose satellite">
+      <option value="iss">ISS (ZARYA)</option>
+      <option value="noaa">NOAA 19</option>
+      <option value="geo">Example GEO Sat</option>
+      <option value="custom">Custom TLE…</option>
+    </select>
+    <input id="tle1" size="65" placeholder="Line 1 (TLE) — only when Custom is selected" />
+    <input id="tle2" size="65" placeholder="Line 2 (TLE) — only when Custom is selected" />
+    <button class="pill" id="loadBtn">Load</button>
+  </div>
+</header>
+
+<main>
+  <!-- Left: Canvas -->
+  <section class="card">
+    <h2>Satellite Position (2D)</h2>
+    <div class="sub">Real-time position & ground track (orthographic projection)</div>
+    <canvas id="viewport"></canvas>
+  </section>
+
+  <!-- Right: Panels -->
+  <section class="card">
+    <h2>Orbit Details</h2>
+    <div class="row" style="margin-top:10px">
+      <div class="metric"><span>Orbit Type</span><b id="orbitType">—</b></div>
+      <div class="metric"><span>Altitude</span><b><span id="altKm">—</span> km</b></div>
+      <div class="metric"><span>Inclination</span><b><span id="incl">—</span>°</b></div>
+      <div class="metric"><span>Velocity</span><b><span id="vel">—</span> km/s</b></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Next Pass (Your Location)</h2>
+      <div class="notice" id="geoNote">Detecting your location…</div>
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-top:6px">
+        <div>
+          <div class="small">Nearest pass within 12h</div>
+          <div class="kpi" id="nextPass">—</div>
+        </div>
+        <div style="text-align:right">
+          <div class="small">Distance at closest approach</div>
+          <div class="kpi" id="closestDist">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Radiation Exposure (Est.)</h2>
+      <div class="gauge" aria-label="Radiation gauge"><div id="gBar"></div></div>
+      <div class="legend"><span>Low</span><span>Moderate</span><span>High</span><span>Extreme</span></div>
+      <div class="small" id="radLabel" style="margin-top:6px">—</div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Data source: <a href="https://celestrak.org/NORAD/elements/" target="_blank">TLE (CelesTrak)</a> •
+  Computation: <a href="https://github.com/shashwatak/satellite-js" target="_blank">satellite.js</a> •
+  Palette: midnight blue, neon cyan, space gray.
+</footer>
+
+<!-- Satellite.js for SGP4 propagation -->
+<script src="https://unpkg.com/satellite.js/dist/satellite.min.js"></script>
+<script>
+/* ---------- TLE presets ---------- */
+const PRESETS = {
+  iss: [
+    "1 25544U 98067A   24197.51736111  .00008843  00000-0  16184-3 0  9990",
+    "2 25544  51.6412 226.3355 0005231 197.0017 266.6952 15.49740745447691"
+  ],
+  noaa: [
+    "1 33591U 09005A   24197.45225694  .00000064  00000-0  59574-4 0  9998",
+    "2 33591  99.1946 239.2840 0014311 244.4864 115.4971 14.12423034799269"
+  ],
+  // Example GEO ~35786 km altitude (mock TLE for demo visualization only)
+  geo: [
+    "1 99999U 24001A   24197.50000000 -.00000000  00000-0  00000-0 0  0003",
+    "2 99999   0.0000   0.0000 0001000   0.0000   0.0000  1.00270000 00005"
+  ]
+};
+
+let tle = PRESETS.iss.slice();
+let satrec = satellite.twoline2satrec(tle[0], tle[1]);
+
+/* ---------- Canvas setup ---------- */
+const canvas = document.getElementById('viewport');
+const ctx = canvas.getContext('2d');
+function resize(){ canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight; }
+window.addEventListener('resize', resize); resize();
+
+/* ---------- Geolocation ---------- */
+let userLat=21.1458, userLon=79.0882; // default Nagpur
+navigator.geolocation?.getCurrentPosition(pos=>{
+  userLat = pos.coords.latitude; userLon = pos.coords.longitude;
+  document.getElementById('geoNote').textContent =
+    `Using your location: ${userLat.toFixed(2)}°, ${userLon.toFixed(2)}°`;
+}, _=>{
+  document.getElementById('geoNote').textContent =
+    `Using default location: Nagpur (21.15°, 79.09°)`;
+});
+
+/* ---------- Helpers ---------- */
+const R_EARTH = 6371; // km
+function latLonFromECI(eci, gmst){
+  const geo = satellite.eciToGeodetic(eci, gmst);
+  return { lat: satellite.radiansToDegrees(geo.latitude),
+           lon: satellite.radiansToDegrees(geo.longitude),
+           alt: geo.height };
+}
+function project(lat, lon, w, h){
+  // simple orthographic/azimuthal quasi-projection centered at lon=0 lat=0 for demo
+  const radius = Math.min(w,h)*0.42;
+  const cx = w*0.5, cy = h*0.52;
+  const lam = lon*Math.PI/180, phi = lat*Math.PI/180;
+  const x = radius * Math.cos(phi) * Math.sin(lam) + cx;
+  const y = -radius * Math.sin(phi) + cy;
+  // Cull far side (simple): if cos(c) < 0 -> not visible
+  const visible = Math.cos(phi)*Math.cos(lam) >= 0;
+  return {x,y,visible};
+}
+function haversine(lat1,lon1,lat2,lon2){
+  const toRad = x=>x*Math.PI/180;
+  const R = 6371;
+  const dLat = toRad(lat2-lat1), dLon = toRad(lon2-lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.sqrt(a));
+}
+function classifyOrbit(alt){
+  if (alt < 2000) return "LEO";
+  if (alt < 35786) return "MEO";
+  return "GEO";
+}
+function radLevel(alt){
+  // toy model: 0..100 scale
+  if (alt < 800) return {pct:20,label:"Low (LEO)"};
+  if (alt < 2000) return {pct:35,label:"Low–Moderate (LEO high altitude)"};
+  if (alt < 12000) return {pct:65,label:"High (MEO / Van Allen belts)"};
+  if (alt < 38000) return {pct:85,label:"Very High (GEO vicinity)"};
+  return {pct:95,label:"Extreme"};
+}
+
+/* ---------- UI bindings ---------- */
+document.getElementById('loadBtn').onclick = () => {
+  const sel = document.getElementById('satSelect').value;
+  if (sel === 'custom'){
+    const l1 = document.getElementById('tle1').value.trim();
+    const l2 = document.getElementById('tle2').value.trim();
+    if (!l1 || !l2){ alert('Provide both TLE lines for Custom.'); return; }
+    tle = [l1, l2];
+  } else {
+    tle = PRESETS[sel];
+  }
+  satrec = satellite.twoline2satrec(tle[0], tle[1]);
+  recomputeNextPass();
+};
+
+/* ---------- Next pass scan (12h, 1-min step) ---------- */
+let nextPassText = "—", closestDistText = "—";
+function recomputeNextPass(){
+  const now = new Date();
+  let bestT=null, bestD=1e9, stepMs=60*1000, horizonMs=12*3600*1000;
+  for (let t=0; t<=horizonMs; t+=stepMs){
+    const time = new Date(now.getTime()+t);
+    const gmst = satellite.gstime(time);
+    const pv = satellite.propagate(satrec, time);
+    if (!pv.position) continue;
+    const geo = latLonFromECI(pv.position, gmst);
+    const d = haversine(userLat, userLon, geo.lat, geo.lon);
+    if (d < bestD){ bestD = d; bestT = time; }
+  }
+  if (bestT){
+    nextPassText = bestT.toLocaleString();
+    closestDistText = bestD.toFixed(0) + " km";
+  }
+  document.getElementById('nextPass').textContent = nextPassText;
+  document.getElementById('closestDist').textContent = closestDistText;
+}
+
+/* ---------- Animation loop ---------- */
+function update(){
+  const now = new Date();
+  const gmst = satellite.gstime(now);
+  const pv = satellite.propagate(satrec, now);
+  if (!pv.position || !pv.velocity){ requestAnimationFrame(update); return; }
+
+  // Geo coords now
+  const geo = latLonFromECI(pv.position, gmst);
+  const alt = geo.alt*1.0; // km
+  const vEci = pv.velocity;
+  const speed = Math.sqrt(vEci.x*vEci.x + vEci.y*vEci.y + vEci.z*vEci.z); // km/s approx
+
+  // UI: orbit stats
+  document.getElementById('altKm').textContent = alt.toFixed(0);
+  document.getElementById('incl').textContent = (satrec.inclo*180/Math.PI).toFixed(1);
+  document.getElementById('vel').textContent = speed.toFixed(2);
+  document.getElementById('orbitType').textContent = classifyOrbit(alt);
+
+  // Radiation gauge
+  const r = radLevel(alt);
+  document.getElementById('gBar').style.width = Math.min(100, Math.max(0, r.pct)) + '%';
+  document.getElementById('radLabel').textContent = r.label;
+
+  // Draw
+  drawScene(geo);
+
+  requestAnimationFrame(update);
+}
+
+function drawScene(geo){
+  const w=canvas.width, h=canvas.height;
+  ctx.clearRect(0,0,w,h);
+
+  // Stars
+  ctx.globalAlpha=.6;
+  for(let i=0;i<60;i++){
+    const x=(i*97)%w, y=(i*53)%h; ctx.fillStyle="#1e2a46"; ctx.fillRect(x,y,2,2);
+  }
+  ctx.globalAlpha=1;
+
+  // Earth
+  const radius = Math.min(w,h)*0.42, cx=w*0.5, cy=h*0.52;
+  const grd = ctx.createRadialGradient(cx-radius*0.5, cy-radius*0.6, radius*0.2, cx, cy, radius);
+  grd.addColorStop(0, "#0f2a4a"); grd.addColorStop(1, "#0a1830");
+  ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(cx,cy,radius,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle="#20324e"; ctx.lineWidth=2; ctx.stroke();
+
+  // Simple latitude/longitude lines
+  ctx.strokeStyle="#1e2e49"; ctx.lineWidth=1;
+  for (let lat=-60; lat<=60; lat+=30){
+    const y = -radius*Math.sin(lat*Math.PI/180) + cy;
+    ctx.beginPath(); ctx.ellipse(cx, y, radius*Math.cos(lat*Math.PI/180), 0.0001, 0, 0, Math.PI*2); ctx.stroke();
+  }
+
+  // Ground track (±90 minutes)
+  ctx.strokeStyle = "#1ff0ff"; ctx.globalAlpha=.6; ctx.lineWidth=2;
+  ctx.beginPath();
+  const now = new Date(); const span = 90*60*1000; const step = 60*1000;
+  for (let t=-span; t<=span; t+=step){
+    const time = new Date(now.getTime()+t);
+    const pv = satellite.propagate(satrec, time);
+    if (!pv.position) continue;
+    const ll = latLonFromECI(pv.position, satellite.gstime(time));
+    const p = project(ll.lat, ll.lon, w, h);
+    if (p.visible){
+      if (t===-span) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+  }
+  ctx.stroke(); ctx.globalAlpha=1;
+
+  // Satellite marker
+  const pNow = project(geo.lat, geo.lon, w, h);
+  if (pNow.visible){
+    ctx.fillStyle="#9af5ff"; ctx.beginPath(); ctx.arc(pNow.x, pNow.y, 6, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle="#39e0ff"; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(pNow.x, pNow.y, 10, 0, Math.PI*2); ctx.stroke();
+  }
+
+  // User location
+  const pUser = project(userLat, userLon, w, h);
+  if (pUser.visible){
+    ctx.fillStyle="#ffd166"; ctx.beginPath(); ctx.arc(pUser.x, pUser.y, 4, 0, Math.PI*2); ctx.fill();
+  }
+}
+
+recomputeNextPass();
+update();
+
+/* ---------- Change preset instantly when selection changes ---------- */
+document.getElementById('satSelect').addEventListener('change', e=>{
+  if (e.target.value !== 'custom'){
+    document.getElementById('tle1').value = '';
+    document.getElementById('tle2').value = '';
+  }
+});
+</script>
+</body>
+</html>
